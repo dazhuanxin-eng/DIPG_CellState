@@ -1,0 +1,242 @@
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+
+setwd("/data/RichardLuLab/Eric/DIPGsinglecell/naturegenetics18")
+
+# =========================
+# 1. 读取 Seurat 对象
+# =========================
+seurat_obj <- readRDS("18fresh_tumor.rds")
+
+# =========================
+# 2. 整理 annotation
+# =========================
+seurat_obj$annot_new <- seurat_obj$annotation
+
+seurat_obj$annot_new[
+  seurat_obj$annot_new %in% c("OPC-like-1", "OPC-like-2", "OPC-like-3")
+] <- "OPC-like"
+
+seurat_obj$annot_new <- gsub("-", "_", seurat_obj$annot_new)
+
+table(seurat_obj$annot_new)
+
+# =========================
+# 3. UMAP 可视化
+# =========================
+DimPlot(seurat_obj, reduction = "umap", group.by = "annot_new", label = TRUE)
+DimPlot(seurat_obj, reduction = "umap", group.by = "location")
+DimPlot(seurat_obj, reduction = "umap", group.by = "age")
+
+# =========================
+# 4. 读取 DEG 并提取 top markers
+# =========================
+deg <- read.table(
+  "diff.txt",
+  sep = "\t",
+  header = TRUE
+)
+
+top_markers <- deg %>%
+  group_by(cluster) %>%
+  slice_max(avg_logFC, n = 50, with_ties = FALSE)
+
+gene_list <- split(top_markers$gene, top_markers$cluster)
+
+# 去掉细胞周期 cluster
+gene_list <- gene_list[
+  !names(gene_list) %in% c("G2M", "S")
+]
+
+# =========================
+# 5. 计算 module score
+# =========================
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["AC-like"]]),
+  name = "score_AC_like"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["MES-like"]]),
+  name = "score_MES_like"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OC-like"]]),
+  name = "score_OC_like"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OPC-like-1"]]),
+  name = "score_OPC_like_1"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OPC-like-2"]]),
+  name = "score_OPC_like_2"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OPC-like-3"]]),
+  name = "score_OPC_like_3"
+)
+
+# =========================
+# 6. 整理 meta.data
+# =========================
+df <- seurat_obj@meta.data
+
+df$OPC_score <- rowMeans(
+  cbind(
+    df$score_OPC_like_11,
+    df$score_OPC_like_21,
+    df$score_OPC_like_31
+  ),
+  na.rm = TRUE
+)
+
+df$OC_score  <- df$score_OC_like1
+df$AC_score  <- df$score_AC_like1
+df$MES_score <- df$score_MES_like1
+
+# =========================
+# 7. Z-score 标准化
+# =========================
+df$OPC_z <- as.numeric(scale(df$OPC_score))
+df$OC_z  <- as.numeric(scale(df$OC_score))
+df$AC_z  <- as.numeric(scale(df$AC_score))
+df$MES_z <- as.numeric(scale(df$MES_score))
+
+# =========================
+# 8. 四象限坐标
+# 左上：OPC-like
+# 右上：OC-like
+# 左下：AC-like
+# 右下：MES-like
+# =========================
+df$x_score <- rowMeans(
+  cbind(df$OC_z, df$MES_z),
+  na.rm = TRUE
+) - rowMeans(
+  cbind(df$OPC_z, df$AC_z),
+  na.rm = TRUE
+)
+
+df$y_score <- rowMeans(
+  cbind(df$OPC_z, df$OC_z),
+  na.rm = TRUE
+) - rowMeans(
+  cbind(df$AC_z, df$MES_z),
+  na.rm = TRUE
+)
+
+# =========================
+# 9. 给每个细胞分配 cell state
+# =========================
+score_mat <- cbind(
+  OPC_like = df$OPC_z,
+  OC_like  = df$OC_z,
+  AC_like  = df$AC_z,
+  MES_like = df$MES_z
+)
+
+df$cell_state <- colnames(score_mat)[
+  max.col(score_mat, ties.method = "first")
+]
+
+df$cell_state <- factor(
+  df$cell_state,
+  levels = c("OPC_like", "OC_like", "AC_like", "MES_like")
+)
+
+# =========================
+# 10. 作图：四象限 cell state
+# =========================
+p <- ggplot(
+  df,
+  aes(
+    x = x_score,
+    y = y_score,
+    color = cell_state
+  )
+) +
+  geom_point(
+    size = 0.7,
+    alpha = 0.7
+  ) +
+  scale_color_manual(
+    values = c(
+      "OPC_like" = "#7B2CBF",
+      "OC_like"  = "#E4572E",
+      "AC_like"  = "#2CA02C",
+      "MES_like" = "#17A2A4"
+    ),
+    labels = c(
+      "OPC-like",
+      "OC-like",
+      "AC-like",
+      "MES-like"
+    ),
+    name = "Cell state"
+  ) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "grey60"
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "grey60"
+  ) +
+  coord_fixed() +
+  annotate(
+    "text",
+    x = min(df$x_score, na.rm = TRUE),
+    y = max(df$y_score, na.rm = TRUE),
+    label = "OPC-like",
+    hjust = 0,
+    vjust = 1,
+    size = 6
+  ) +
+  annotate(
+    "text",
+    x = max(df$x_score, na.rm = TRUE),
+    y = max(df$y_score, na.rm = TRUE),
+    label = "OC-like",
+    hjust = 1,
+    vjust = 1,
+    size = 6
+  ) +
+  annotate(
+    "text",
+    x = min(df$x_score, na.rm = TRUE),
+    y = min(df$y_score, na.rm = TRUE),
+    label = "AC-like",
+    hjust = 0,
+    vjust = -0.3,
+    size = 6
+  ) +
+  annotate(
+    "text",
+    x = max(df$x_score, na.rm = TRUE),
+    y = min(df$y_score, na.rm = TRUE),
+    label = "MES-like",
+    hjust = 1,
+    vjust = -0.3,
+    size = 6
+  ) +
+  theme_classic(base_size = 16) +
+  labs(
+    x = "Left-like <-------> Right-like",
+    y = "Bottom-like <-------> Top-like"
+  )
+
+p
