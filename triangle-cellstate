@@ -1,0 +1,106 @@
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+
+setwd("/data/RichardLuLab/Eric/DIPGsinglecell/naturegenetics18")
+
+# 读取 Seurat 对象
+seurat_obj <- readRDS("18fresh_tumor.rds")
+
+# 整理 annotation
+seurat_obj$annot_new <- seurat_obj$annotation
+
+seurat_obj$annot_new[
+  seurat_obj$annot_new %in% c("OPC-like-1", "OPC-like-2", "OPC-like-3")
+] <- "OPC-like"
+
+seurat_obj$annot_new <- gsub("-", "_", seurat_obj$annot_new)
+
+table(seurat_obj$annot_new)
+
+# UMAP 可视化
+DimPlot(seurat_obj, reduction = "umap", group.by = "annot_new", label = TRUE)
+DimPlot(seurat_obj, reduction = "umap", group.by = "location")
+DimPlot(seurat_obj, reduction = "umap", group.by = "age")
+
+# 读取差异基因
+deg <- read.table(
+  "diff.txt",
+  sep = "\t",
+  header = TRUE
+)
+
+# 每个 cluster 取 top 50 marker
+top_markers <- deg %>%
+  group_by(cluster) %>%
+  slice_max(avg_logFC, n = 50)
+
+gene_list <- split(top_markers$gene, top_markers$cluster)
+
+# 去掉细胞周期 cluster
+gene_list <- gene_list[
+  !names(gene_list) %in% c("G2M", "S")
+]
+
+# 分别计算 module score，避免 AddModuleScore 自动列名混乱
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["AC-like"]]),
+  name = "score_AC_like"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["MES-like"]]),
+  name = "score_MES_like"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OC-like"]]),
+  name = "score_OC_like"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OPC-like-1"]]),
+  name = "score_OPC_like_1"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OPC-like-2"]]),
+  name = "score_OPC_like_2"
+)
+
+seurat_obj <- AddModuleScore(
+  seurat_obj,
+  features = list(gene_list[["OPC-like-3"]]),
+  name = "score_OPC_like_3"
+)
+
+# 整合分数
+seurat_obj$OPC_like <- pmax(
+  seurat_obj$score_OPC_like_11,
+  seurat_obj$score_OPC_like_21,
+  seurat_obj$score_OPC_like_31
+)
+
+seurat_obj$mature_score <- pmax(
+  seurat_obj$score_AC_like1,
+  seurat_obj$score_OC_like1,
+  seurat_obj$score_MES_like1
+)
+
+seurat_obj$stemness_score <- seurat_obj$OPC_like - seurat_obj$mature_score
+seurat_obj$lineage_score <- seurat_obj$score_OC_like1 - seurat_obj$score_AC_like1
+
+# 作图
+ggplot(seurat_obj@meta.data, aes(
+  x = lineage_score,
+  y = stemness_score,
+  color = annotation
+)) +
+  geom_point(alpha = 0.5, size = 2) +
+  facet_wrap(~ age, ncol = 2) +
+  theme_classic()
